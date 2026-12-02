@@ -31,6 +31,8 @@ kconf add ./cluster.yaml [--context-name dev]  # alias: a
 kconf list                                    # alias: ls
 kconf use dev [-n namespace]                  # aliases: switch, s
 kconf namespace NAME                          # alias: ns
+kconf kx [QUERY]                              # fuzzy-select a context
+kconf kns [QUERY] [--offline]                # fuzzy-select; offline sets the name directly
 kconf view dev                                # alias: v
 kconf rename dev development                  # alias: mv
 kconf remove dev                              # aliases: rm, delete
@@ -41,3 +43,10 @@ kconf version                                 # also: --version
 By default, kconf reads `$KUBECONFIG` (the first path when it contains multiple
 paths), or `$HOME/.kube/config`. Use `--config FILE` or `KCONF_CONFIG` to select
 another file.
+
+`kx` switches contexts from the kubeconfig without contacting the cluster.
+`kns` asks `kubectl` for namespaces in the current context, then saves the
+selection to that context. Pass `--offline` with a namespace name (for example,
+`kconf kns teleport-dev --offline`) to update the kubeconfig without contacting
+the API server. `kx` and online `kns` open an interactive selector; pass an
+optional query to narrow the initial list, and press Escape to cancel.

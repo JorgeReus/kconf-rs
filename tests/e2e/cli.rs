@@ -75,6 +75,38 @@ fn switch_alias_persists_selected_context() {
 }
 
 #[test]
+fn kns_offline_sets_a_namespace_without_kubectl() {
+    let dir = TempDir::new().unwrap();
+    let config = config_file(&dir);
+
+    let output = kconf(&config, &["kns", "--offline", "teleport-dev"]);
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let saved: Value = serde_yaml::from_slice(&fs::read(config).unwrap()).unwrap();
+    let context = saved
+        .as_mapping()
+        .unwrap()
+        .get(Value::String("contexts".into()))
+        .and_then(Value::as_sequence)
+        .unwrap()[0]
+        .as_mapping()
+        .unwrap()
+        .get(Value::String("context".into()))
+        .and_then(Value::as_mapping)
+        .unwrap();
+    assert_eq!(
+        context
+            .get(Value::String("namespace".into()))
+            .and_then(Value::as_str),
+        Some("teleport-dev")
+    );
+}
+
+#[test]
 fn add_imports_context_under_requested_name() {
     let dir = TempDir::new().unwrap();
     let config = config_file(&dir);

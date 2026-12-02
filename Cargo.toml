@@ -9,6 +9,7 @@ license = "MIT"
 anyhow = "1"
 clap = { version = "4", features = ["derive", "env"] }
 serde_yaml = "0.9"
+skim = { version = "5.9.0", default-features = false }
 
 [dev-dependencies]
 tempfile = "3"

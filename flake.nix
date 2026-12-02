@@ -24,7 +24,7 @@
         let pkgs = import nixpkgs { inherit system; };
         in {
           default = pkgs.mkShell {
-            packages = with pkgs; [ cargo rustc rustfmt clippy cargo-nextest cargo-llvm-cov llvmPackages_23.llvm ];
+            packages = with pkgs; [ cargo rustc rustfmt clippy cargo-nextest cargo-llvm-cov llvmPackages_23.llvm kubectl ];
             LLVM_COV = "${pkgs.llvmPackages_23.llvm}/bin/llvm-cov";
             LLVM_PROFDATA = "${pkgs.llvmPackages_23.llvm}/bin/llvm-profdata";
           };

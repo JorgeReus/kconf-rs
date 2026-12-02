@@ -1,8 +1,10 @@
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
+use skim::{Skim, prelude::SkimOptionsBuilder};
 use std::{
     io::{self, IsTerminal},
-    path::PathBuf,
+    path::{Path, PathBuf},
+    process::Command as ProcessCommand,
 };
 
 mod kubeconfig;
@@ -55,6 +57,19 @@ enum Command {
     Namespace {
         namespace: String,
     },
+    #[command(name = "kx", about = "Interactively switch Kubernetes context")]
+    Kx {
+        query: Option<String>,
+    },
+    #[command(name = "kns", about = "Interactively switch Kubernetes namespace")]
+    KnS {
+        query: Option<String>,
+        #[arg(
+            long,
+            help = "Set the namespace name directly without querying the API server"
+        )]
+        offline: bool,
+    },
     #[command(visible_alias = "mv")]
     Rename {
         old_name: String,
@@ -73,6 +88,14 @@ fn main() {
 }
 
 fn run(cli: Cli) -> Result<()> {
+    run_with(cli, select, list_namespaces)
+}
+
+fn run_with(
+    cli: Cli,
+    picker: fn(Vec<String>, Option<String>, &str, &str) -> Result<Option<String>>,
+    namespace_lister: fn(&Path) -> Result<Vec<String>>,
+) -> Result<()> {
     if matches!(cli.command, Command::Version) {
         println!("{}", env!("CARGO_PKG_VERSION"));
         return Ok(());
@@ -136,6 +159,47 @@ fn run(cli: Cli) -> Result<()> {
                 })?;
             config.save()?;
         }
+        Command::Kx { query } => {
+            let selected = picker(
+                config.context_names(),
+                query,
+                "context> ",
+                "Select a context",
+            )?;
+            if let Some(context) = selected {
+                config
+                    .switch_context(&context)
+                    .with_context(|| format!("switching to context '{context}'"))?;
+                config.save()?;
+            }
+        }
+        Command::KnS { query, offline } => {
+            let context = config
+                .current_context()
+                .ok_or_else(|| anyhow!("no current context is set"))?
+                .to_owned();
+            let selected = if offline {
+                Some(query.ok_or_else(|| {
+                    anyhow!("kns --offline requires a namespace name, e.g. kconf kns my-namespace --offline")
+                })?)
+            } else {
+                let namespaces = namespace_lister(&path)?;
+                picker(
+                    namespaces,
+                    query,
+                    "namespace> ",
+                    &format!("Select a namespace for '{context}'"),
+                )?
+            };
+            if let Some(namespace) = selected {
+                config
+                    .set_namespace(&context, &namespace)
+                    .with_context(|| {
+                        format!("setting namespace '{namespace}' on context '{context}'")
+                    })?;
+                config.save()?;
+            }
+        }
         Command::Rename { old_name, new_name } => {
             config
                 .rename_context(&old_name, &new_name)
@@ -149,6 +213,77 @@ fn run(cli: Cli) -> Result<()> {
         Command::Version => unreachable!(),
     }
     Ok(())
+}
+
+fn list_namespaces(path: &Path) -> Result<Vec<String>> {
+    let output = ProcessCommand::new("kubectl")
+        .arg("--kubeconfig")
+        .arg(path)
+        .args([
+            "--request-timeout=5s",
+            "get",
+            "namespaces",
+            "-o",
+            "custom-columns=NAME:.metadata.name",
+            "--no-headers",
+        ])
+        .output()
+        .context("listing namespaces (kns requires kubectl)")?;
+    if !output.status.success() {
+        bail!(
+            "kubectl could not list namespaces: {}. Check that the current context points to a running cluster",
+            last_stderr_line(&String::from_utf8_lossy(&output.stderr))
+        );
+    }
+    Ok(parse_namespaces(&output.stdout))
+}
+
+fn last_stderr_line(stderr: &str) -> &str {
+    stderr
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("kubectl exited unsuccessfully")
+        .trim()
+}
+
+fn parse_namespaces(output: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(output)
+        .lines()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn select(
+    items: Vec<String>,
+    query: Option<String>,
+    prompt: &str,
+    header: &str,
+) -> Result<Option<String>> {
+    if items.is_empty() {
+        bail!("no matching items available to select");
+    }
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        bail!("interactive selection requires a terminal");
+    }
+    let options = SkimOptionsBuilder::default()
+        .height("50%")
+        .prompt(prompt)
+        .header(header)
+        .query(query.unwrap_or_default())
+        .build()
+        .map_err(|err| anyhow!("configuring selector: {err}"))?;
+    let output = Skim::run_items(options, items)
+        .map_err(|err| anyhow!("running interactive selector: {err}"))?;
+    if output.is_abort {
+        return Ok(None);
+    }
+    Ok(output
+        .selected_items
+        .first()
+        .map(|item| item.output().to_string()))
 }
 
 fn default_config() -> Option<PathBuf> {
@@ -322,5 +457,171 @@ contexts:
             config: None,
             command: Command::Version,
         })
+    }
+
+    fn pick_qa(items: Vec<String>, _: Option<String>, _: &str, _: &str) -> Result<Option<String>> {
+        assert!(items.iter().any(|item| item == "qa"));
+        Ok(Some("qa".into()))
+    }
+
+    fn pick_production(
+        items: Vec<String>,
+        _: Option<String>,
+        _: &str,
+        _: &str,
+    ) -> Result<Option<String>> {
+        assert!(items.iter().any(|item| item == "production"));
+        Ok(Some("production".into()))
+    }
+
+    fn cancel(_: Vec<String>, _: Option<String>, _: &str, _: &str) -> Result<Option<String>> {
+        Ok(None)
+    }
+
+    fn fake_namespaces(_: &Path) -> Result<Vec<String>> {
+        Ok(vec!["default".into(), "production".into()])
+    }
+
+    #[test]
+    fn kx_persists_the_selected_context() -> Result<()> {
+        let dir = TempDir::new()?;
+        let path = write_config(&dir, "config", CONFIG);
+
+        run_with(
+            cli(&path, Command::Kx { query: None }),
+            pick_qa,
+            fake_namespaces,
+        )?;
+
+        assert_eq!(Kubeconfig::load(path)?.current_context(), Some("qa"));
+        Ok(())
+    }
+
+    #[test]
+    fn kns_persists_the_selected_namespace() -> Result<()> {
+        let dir = TempDir::new()?;
+        let path = write_config(&dir, "config", CONFIG);
+
+        run_with(
+            cli(
+                &path,
+                Command::KnS {
+                    query: None,
+                    offline: false,
+                },
+            ),
+            pick_production,
+            fake_namespaces,
+        )?;
+
+        let config = Kubeconfig::load(path)?;
+        let view = config.view_context("dev")?;
+        let context = view
+            .as_mapping()
+            .unwrap()
+            .get(serde_yaml::Value::String("contexts".into()))
+            .and_then(serde_yaml::Value::as_sequence)
+            .unwrap()[0]
+            .as_mapping()
+            .unwrap()
+            .get(serde_yaml::Value::String("context".into()))
+            .and_then(serde_yaml::Value::as_mapping)
+            .unwrap();
+        assert_eq!(
+            context
+                .get(serde_yaml::Value::String("namespace".into()))
+                .and_then(serde_yaml::Value::as_str),
+            Some("production")
+        );
+        Ok(())
+    }
+
+    fn api_must_not_be_queried_offline(_: &Path) -> Result<Vec<String>> {
+        bail!("offline mode queried the API server")
+    }
+
+    #[test]
+    fn kns_offline_sets_the_explicit_namespace_without_api_access() -> Result<()> {
+        let dir = TempDir::new()?;
+        let path = write_config(&dir, "config", CONFIG);
+
+        run_with(
+            cli(
+                &path,
+                Command::KnS {
+                    query: Some("teleport-dev".into()),
+                    offline: true,
+                },
+            ),
+            cancel,
+            api_must_not_be_queried_offline,
+        )?;
+
+        let config = Kubeconfig::load(path)?;
+        let view = config.view_context("dev")?;
+        assert!(serde_yaml::to_string(&view)?.contains("namespace: teleport-dev"));
+        Ok(())
+    }
+
+    #[test]
+    fn kns_offline_requires_a_namespace_name() -> Result<()> {
+        let dir = TempDir::new()?;
+        let path = write_config(&dir, "config", CONFIG);
+
+        let error = run_with(
+            cli(
+                &path,
+                Command::KnS {
+                    query: None,
+                    offline: true,
+                },
+            ),
+            cancel,
+            api_must_not_be_queried_offline,
+        )
+        .unwrap_err();
+
+        assert!(error.to_string().contains("requires a namespace name"));
+        Ok(())
+    }
+
+    #[test]
+    fn cancelling_a_picker_does_not_modify_the_kubeconfig() -> Result<()> {
+        let dir = TempDir::new()?;
+        let path = write_config(&dir, "config", CONFIG);
+
+        run_with(
+            cli(&path, Command::Kx { query: None }),
+            cancel,
+            fake_namespaces,
+        )?;
+
+        assert_eq!(Kubeconfig::load(path)?.current_context(), Some("dev"));
+        Ok(())
+    }
+
+    #[test]
+    fn namespace_output_is_trimmed_and_empty_lines_are_ignored() {
+        assert_eq!(
+            parse_namespaces(b"default\n\n production \n"),
+            ["default", "production"]
+        );
+    }
+
+    #[test]
+    fn kubectl_failure_reports_its_final_error_line() {
+        assert_eq!(
+            last_stderr_line("warning 1\nwarning 2\nconnection refused\n"),
+            "connection refused"
+        );
+        assert_eq!(last_stderr_line("\n "), "kubectl exited unsuccessfully");
+    }
+
+    #[test]
+    fn selector_rejects_empty_items_and_non_interactive_output() {
+        assert!(select(vec![], None, "", "").is_err());
+        if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+            assert!(select(vec!["dev".into()], None, "", "").is_err());
+        }
     }
 }
