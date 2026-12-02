@@ -20,6 +20,16 @@
           default = self.packages.${system}.kconf;
         });
 
+      devShells = eachSystem (system:
+        let pkgs = import nixpkgs { inherit system; };
+        in {
+          default = pkgs.mkShell {
+            packages = with pkgs; [ cargo rustc rustfmt clippy cargo-nextest cargo-llvm-cov llvmPackages_23.llvm ];
+            LLVM_COV = "${pkgs.llvmPackages_23.llvm}/bin/llvm-cov";
+            LLVM_PROFDATA = "${pkgs.llvmPackages_23.llvm}/bin/llvm-profdata";
+          };
+        });
+
       apps = eachSystem (system: {
         kconf = {
           type = "app";

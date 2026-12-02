@@ -13,6 +13,17 @@ nix profile install .#kconf
 
 `flake.lock` pins nixpkgs, including the Rust toolchain used to build the CLI.
 
+## Development
+
+With direnv installed, run `direnv allow` once in the repository. Entering the
+directory then loads the pinned Nix development shell automatically. Without
+direnv, run `nix develop` manually. Run unit and integration tests with
+`cargo nextest run`.
+
+Measure unit-test coverage only and generate an HTML report with
+`cargo llvm-cov nextest --bin kconf --html`; open
+`target/llvm-cov/html/index.html`. The e2e target is excluded from this run.
+
 ## Commands
 
 ```sh

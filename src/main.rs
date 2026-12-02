@@ -163,3 +163,164 @@ fn default_config() -> Option<PathBuf> {
         })
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".kube/config")))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    const CONFIG: &str = r#"
+apiVersion: v1
+kind: Config
+current-context: dev
+clusters:
+- name: cluster
+  cluster:
+    server: https://127.0.0.1
+users:
+- name: user
+  user:
+    token: test-token
+contexts:
+- name: dev
+  context:
+    cluster: cluster
+    user: user
+- name: qa
+  context:
+    cluster: cluster
+    user: user
+"#;
+
+    fn write_config(dir: &TempDir, name: &str, contents: &str) -> PathBuf {
+        let path = dir.path().join(name);
+        std::fs::write(&path, contents).unwrap();
+        path
+    }
+
+    fn cli(path: &PathBuf, command: Command) -> Cli {
+        Cli {
+            config: Some(path.clone()),
+            command,
+        }
+    }
+
+    #[test]
+    fn list_and_view_commands_succeed() -> Result<()> {
+        let dir = TempDir::new()?;
+        let path = write_config(&dir, "config", CONFIG);
+
+        run(cli(&path, Command::List))?;
+        run(cli(
+            &path,
+            Command::View {
+                context: "dev".into(),
+            },
+        ))?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn use_and_namespace_commands_persist_changes() -> Result<()> {
+        let dir = TempDir::new()?;
+        let path = write_config(&dir, "config", CONFIG);
+
+        run(cli(
+            &path,
+            Command::Use {
+                context: "qa".into(),
+                namespace: Some("staging".into()),
+            },
+        ))?;
+        run(cli(
+            &path,
+            Command::Namespace {
+                namespace: "production".into(),
+            },
+        ))?;
+
+        let config = Kubeconfig::load(path)?;
+        assert_eq!(config.current_context(), Some("qa"));
+        let view = config.view_context("qa")?;
+        let context = view
+            .as_mapping()
+            .unwrap()
+            .get(serde_yaml::Value::String("contexts".into()))
+            .and_then(serde_yaml::Value::as_sequence)
+            .unwrap()[0]
+            .as_mapping()
+            .unwrap()
+            .get(serde_yaml::Value::String("context".into()))
+            .and_then(serde_yaml::Value::as_mapping)
+            .unwrap();
+        assert_eq!(
+            context
+                .get(serde_yaml::Value::String("namespace".into()))
+                .and_then(serde_yaml::Value::as_str),
+            Some("production")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn add_rename_remove_and_verify_commands_succeed() -> Result<()> {
+        let dir = TempDir::new()?;
+        let path = write_config(&dir, "config", CONFIG);
+        let incoming = write_config(
+            &dir,
+            "incoming",
+            r#"
+apiVersion: v1
+kind: Config
+clusters:
+- name: cluster-2
+  cluster:
+    server: https://127.0.0.2
+users:
+- name: user-2
+  user:
+    token: test-token-2
+contexts:
+- name: source
+  context:
+    cluster: cluster-2
+    user: user-2
+"#,
+        );
+
+        run(cli(
+            &path,
+            Command::Add {
+                file: incoming,
+                context_name: Some("staging".into()),
+            },
+        ))?;
+        run(cli(
+            &path,
+            Command::Rename {
+                old_name: "staging".into(),
+                new_name: "stage".into(),
+            },
+        ))?;
+        run(cli(&path, Command::Verify))?;
+        run(cli(
+            &path,
+            Command::Remove {
+                context: "stage".into(),
+            },
+        ))?;
+        run(cli(&path, Command::Verify))?;
+
+        assert_eq!(Kubeconfig::load(path)?.context_names(), ["dev", "qa"]);
+        Ok(())
+    }
+
+    #[test]
+    fn version_does_not_require_a_config_path() -> Result<()> {
+        run(Cli {
+            config: None,
+            command: Command::Version,
+        })
+    }
+}

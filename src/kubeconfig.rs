@@ -56,7 +56,9 @@ impl Kubeconfig {
     }
 
     pub fn current_context(&self) -> Option<&str> {
-        get(&self.data, "current-context").and_then(Value::as_str)
+        get(&self.data, "current-context")
+            .and_then(Value::as_str)
+            .filter(|name| !name.is_empty())
     }
 
     pub fn context_names(&self) -> Vec<String> {
@@ -269,4 +271,175 @@ fn set_list(value: &mut Value, key: &str, list: Vec<(String, Value)>) {
         })
         .collect();
     put(value, key, Value::Sequence(sequence));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FIXTURE: &str = r#"
+apiVersion: v1
+kind: Config
+current-context: dev
+clusters:
+- name: cluster
+  cluster:
+    server: https://127.0.0.1
+users:
+- name: user
+  user:
+    token: test-token
+contexts:
+- name: dev
+  context:
+    cluster: cluster
+    user: user
+- name: qa
+  context:
+    cluster: cluster
+    user: user
+"#;
+
+    fn config() -> Kubeconfig {
+        Kubeconfig {
+            path: "unused".into(),
+            data: serde_yaml::from_str(FIXTURE).unwrap(),
+        }
+    }
+
+    #[test]
+    fn switch_context_sets_current_context() {
+        let mut config = config();
+
+        config.switch_context("qa").unwrap();
+
+        assert_eq!(config.current_context(), Some("qa"));
+    }
+
+    #[test]
+    fn switch_context_rejects_unknown_context() {
+        let mut config = config();
+
+        assert!(config.switch_context("missing").is_err());
+        assert_eq!(config.current_context(), Some("dev"));
+    }
+
+    #[test]
+    fn add_imports_context_with_an_optional_new_name() {
+        let mut config = config();
+        let incoming = Kubeconfig {
+            path: "incoming".into(),
+            data: serde_yaml::from_str(
+                r#"
+apiVersion: v1
+kind: Config
+clusters:
+- name: cluster-2
+  cluster:
+    server: https://127.0.0.2
+users:
+- name: user-2
+  user:
+    token: test-token-2
+contexts:
+- name: source
+  context:
+    cluster: cluster-2
+    user: user-2
+"#,
+            )
+            .unwrap(),
+        };
+
+        config.add(&incoming, Some("development")).unwrap();
+
+        assert!(config.context_names().contains(&"development".to_owned()));
+        let view = config.view_context("development").unwrap();
+        assert_eq!(entries(&view, "clusters")[0].0, "cluster-2");
+        assert_eq!(entries(&view, "users")[0].0, "user-2");
+    }
+
+    #[test]
+    fn namespace_updates_only_the_selected_context() {
+        let mut config = config();
+
+        config.set_namespace("qa", "staging").unwrap();
+
+        let contexts = entries(&config.data, "contexts");
+        let qa = &contexts.iter().find(|(name, _)| name == "qa").unwrap().1;
+        assert_eq!(
+            get(get(qa, "context").unwrap(), "namespace").and_then(Value::as_str),
+            Some("staging")
+        );
+        let dev = &contexts.iter().find(|(name, _)| name == "dev").unwrap().1;
+        assert_eq!(get(get(dev, "context").unwrap(), "namespace"), None);
+    }
+
+    #[test]
+    fn rename_updates_current_context() {
+        let mut config = config();
+
+        config.rename_context("dev", "development").unwrap();
+
+        assert_eq!(config.current_context(), Some("development"));
+        assert!(config.context_names().contains(&"development".to_owned()));
+    }
+
+    #[test]
+    fn removing_current_context_clears_it_but_keeps_shared_data() {
+        let mut config = config();
+
+        config.remove_context("dev").unwrap();
+
+        assert_eq!(config.current_context(), None);
+        assert_eq!(config.context_names(), vec!["qa"]);
+        assert_eq!(entries(&config.data, "clusters").len(), 1);
+        assert_eq!(entries(&config.data, "users").len(), 1);
+    }
+
+    #[test]
+    fn view_context_contains_only_its_referenced_entries() {
+        let config = config();
+
+        let view = config.view_context("qa").unwrap();
+
+        assert_eq!(
+            get(&view, "current-context").and_then(Value::as_str),
+            Some("qa")
+        );
+        assert_eq!(entries(&view, "contexts").len(), 1);
+        assert_eq!(entries(&view, "clusters").len(), 1);
+        assert_eq!(entries(&view, "users").len(), 1);
+    }
+
+    #[test]
+    fn verify_rejects_missing_cluster_references() {
+        let mut config = config();
+        let contexts = entries(&config.data, "contexts")
+            .into_iter()
+            .map(|(name, mut context)| {
+                if name == "dev" {
+                    put(
+                        context
+                            .as_mapping_mut()
+                            .unwrap()
+                            .get_mut(Value::String("context".into()))
+                            .unwrap(),
+                        "cluster",
+                        Value::String("missing".into()),
+                    );
+                }
+                (name, context)
+            })
+            .collect();
+        set_list(&mut config.data, "contexts", contexts);
+
+        assert!(
+            config
+                .verify()
+                .unwrap_err()
+                .to_string()
+                .contains("missing clusters 'missing'")
+        );
+    }
 }
