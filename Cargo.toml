@@ -1,0 +1,11 @@
+[package]
+name = "kconf"
+version = "0.1.0"
+edition = "2024"
+description = "Manage multiple Kubernetes kubeconfig contexts"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive", "env"] }
+serde_yaml = "0.9"

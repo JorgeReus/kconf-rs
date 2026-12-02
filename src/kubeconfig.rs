@@ -1,0 +1,272 @@
+use anyhow::{Context, Result, anyhow, bail};
+use serde_yaml::{Mapping, Value};
+use std::{fs, io::Write, path::Path};
+
+pub struct Kubeconfig {
+    path: std::path::PathBuf,
+    data: Value,
+}
+
+impl Kubeconfig {
+    pub fn load(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
+        let data = if path.exists() {
+            let contents = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+            let value: Value = serde_yaml::from_slice(&contents)
+                .with_context(|| format!("parsing kubeconfig {}", path.display()))?;
+            match value {
+                Value::Null => Value::Mapping(Mapping::new()),
+                Value::Mapping(_) => value,
+                _ => bail!(
+                    "kubeconfig {} must have a YAML mapping at its root",
+                    path.display()
+                ),
+            }
+        } else {
+            Value::Mapping(Mapping::new())
+        };
+
+        Ok(Self {
+            path: path.to_owned(),
+            data,
+        })
+    }
+
+    pub fn save(&self) -> Result<()> {
+        if let Some(parent) = self
+            .path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("creating config directory {}", parent.display()))?;
+        }
+        let tmp = self
+            .path
+            .with_extension(format!("kconf.{}.tmp", std::process::id()));
+        let mut file = fs::File::create(&tmp)
+            .with_context(|| format!("creating temporary config {}", tmp.display()))?;
+        serde_yaml::to_writer(&mut file, &self.data)
+            .with_context(|| format!("serializing kubeconfig for {}", self.path.display()))?;
+        file.flush()
+            .with_context(|| format!("flushing temporary config {}", tmp.display()))?;
+        fs::rename(&tmp, &self.path)
+            .with_context(|| format!("replacing kubeconfig {}", self.path.display()))?;
+        Ok(())
+    }
+
+    pub fn current_context(&self) -> Option<&str> {
+        get(&self.data, "current-context").and_then(Value::as_str)
+    }
+
+    pub fn context_names(&self) -> Vec<String> {
+        entries(&self.data, "contexts")
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect()
+    }
+
+    pub fn add(&mut self, other: &Self, context_name: Option<&str>) -> Result<()> {
+        for field in ["clusters", "users", "contexts"] {
+            let mut target = entries(&self.data, field);
+            for (old_name, item) in entries(&other.data, field) {
+                let name = if field == "contexts" {
+                    context_name.unwrap_or(&old_name).to_owned()
+                } else {
+                    old_name
+                };
+                if target.iter().any(|(existing, _)| existing == &name) {
+                    bail!("{field} '{name}' already exists");
+                }
+                target.push((name, item));
+            }
+            set_list(&mut self.data, field, target);
+        }
+        for key in ["apiVersion", "kind"] {
+            if get(&self.data, key).is_none() {
+                if let Some(value) = get(&other.data, key) {
+                    put(&mut self.data, key, value.clone());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn remove_context(&mut self, name: &str) -> Result<()> {
+        ensure_context(&self.data, name)?;
+        let contexts = entries(&self.data, "contexts")
+            .into_iter()
+            .filter(|(existing, _)| existing != name)
+            .collect();
+        set_list(&mut self.data, "contexts", contexts);
+        if self.current_context() == Some(name) {
+            put(
+                &mut self.data,
+                "current-context",
+                Value::String(String::new()),
+            );
+        }
+        Ok(())
+    }
+
+    pub fn switch_context(&mut self, name: &str) -> Result<()> {
+        ensure_context(&self.data, name)?;
+        put(
+            &mut self.data,
+            "current-context",
+            Value::String(name.to_owned()),
+        );
+        Ok(())
+    }
+
+    pub fn set_namespace(&mut self, context: &str, namespace: &str) -> Result<()> {
+        ensure_context(&self.data, context)?;
+        let mut list = entries(&self.data, "contexts");
+        let item = &mut list
+            .iter_mut()
+            .find(|(name, _)| name == context)
+            .expect("validated context")
+            .1;
+        let mapping = item
+            .as_mapping_mut()
+            .ok_or_else(|| anyhow!("invalid context entry '{context}'"))?;
+        let context_data = mapping
+            .entry(Value::String("context".into()))
+            .or_insert_with(|| Value::Mapping(Mapping::new()));
+        context_data
+            .as_mapping_mut()
+            .ok_or_else(|| anyhow!("invalid context data for '{context}'"))?
+            .insert(
+                Value::String("namespace".into()),
+                Value::String(namespace.into()),
+            );
+        set_list(&mut self.data, "contexts", list);
+        Ok(())
+    }
+
+    pub fn rename_context(&mut self, old: &str, new: &str) -> Result<()> {
+        ensure_context(&self.data, old)?;
+        if self.context_names().iter().any(|name| name == new) {
+            bail!("context '{new}' already exists");
+        }
+        let mut list = entries(&self.data, "contexts");
+        list.iter_mut()
+            .find(|(name, _)| name == old)
+            .expect("validated context")
+            .0 = new.to_owned();
+        set_list(&mut self.data, "contexts", list);
+        if self.current_context() == Some(old) {
+            put(
+                &mut self.data,
+                "current-context",
+                Value::String(new.to_owned()),
+            );
+        }
+        Ok(())
+    }
+
+    pub fn view_context(&self, name: &str) -> Result<Value> {
+        ensure_context(&self.data, name)?;
+        let context = entries(&self.data, "contexts")
+            .into_iter()
+            .find(|(existing, _)| existing == name)
+            .expect("validated context")
+            .1;
+        let context_data = get(&context, "context")
+            .ok_or_else(|| anyhow!("context '{name}' has no context data"))?;
+        let cluster = get(context_data, "cluster")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow!("context '{name}' has no cluster"))?;
+        let user = get(context_data, "user")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow!("context '{name}' has no user"))?;
+
+        let mut output = Mapping::new();
+        for key in ["apiVersion", "kind"] {
+            if let Some(value) = get(&self.data, key) {
+                output.insert(Value::String(key.into()), value.clone());
+            }
+        }
+        for (field, name) in [("clusters", cluster), ("users", user)] {
+            let entry = entries(&self.data, field)
+                .into_iter()
+                .find(|(existing, _)| existing == name)
+                .map(|(_, value)| value)
+                .ok_or_else(|| anyhow!("{field} '{name}' not found"))?;
+            output.insert(Value::String(field.into()), Value::Sequence(vec![entry]));
+        }
+        output.insert(
+            Value::String("contexts".into()),
+            Value::Sequence(vec![context]),
+        );
+        output.insert(
+            Value::String("current-context".into()),
+            Value::String(name.into()),
+        );
+        Ok(Value::Mapping(output))
+    }
+
+    pub fn verify(&self) -> Result<()> {
+        for (name, context) in entries(&self.data, "contexts") {
+            let data = get(&context, "context")
+                .ok_or_else(|| anyhow!("context '{name}' has no context data"))?;
+            for (field, reference_key) in [("clusters", "cluster"), ("users", "user")] {
+                let reference = get(data, reference_key)
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| anyhow!("context '{name}' has no {reference_key}"))?;
+                if !entries(&self.data, field)
+                    .iter()
+                    .any(|(entry_name, _)| entry_name == reference)
+                {
+                    bail!("context '{name}' references missing {field} '{reference}'");
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn get<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
+    value.as_mapping()?.get(Value::String(key.into()))
+}
+
+fn put(value: &mut Value, key: &str, item: Value) {
+    value
+        .as_mapping_mut()
+        .expect("config root is a mapping")
+        .insert(Value::String(key.into()), item);
+}
+
+fn entries(value: &Value, key: &str) -> Vec<(String, Value)> {
+    get(value, key)
+        .and_then(Value::as_sequence)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| Some((get(entry, "name")?.as_str()?.to_owned(), entry.clone())))
+        .collect()
+}
+
+fn ensure_context(value: &Value, name: &str) -> Result<()> {
+    if entries(value, "contexts")
+        .iter()
+        .any(|(existing, _)| existing == name)
+    {
+        Ok(())
+    } else {
+        bail!("context '{name}' not found")
+    }
+}
+
+fn set_list(value: &mut Value, key: &str, list: Vec<(String, Value)>) {
+    let sequence = list
+        .into_iter()
+        .map(|(name, mut entry)| {
+            entry
+                .as_mapping_mut()
+                .expect("kubeconfig entry is a mapping")
+                .insert(Value::String("name".into()), Value::String(name));
+            entry
+        })
+        .collect();
+    put(value, key, Value::Sequence(sequence));
+}

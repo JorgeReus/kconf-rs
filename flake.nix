@@ -1,0 +1,31 @@
+{
+  description = "Manage multiple Kubernetes kubeconfig contexts";
+
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+
+  outputs = { self, nixpkgs }:
+    let
+      systems = [ "x86_64-linux" "aarch64-linux" "x86_64-darwin" "aarch64-darwin" ];
+      eachSystem = nixpkgs.lib.genAttrs systems;
+    in {
+      packages = eachSystem (system:
+        let pkgs = import nixpkgs { inherit system; };
+        in {
+          kconf = pkgs.rustPlatform.buildRustPackage {
+            pname = "kconf";
+            version = "0.1.0";
+            src = self;
+            cargoLock.lockFile = ./Cargo.lock;
+          };
+          default = self.packages.${system}.kconf;
+        });
+
+      apps = eachSystem (system: {
+        kconf = {
+          type = "app";
+          program = "${self.packages.${system}.kconf}/bin/kconf";
+        };
+        default = self.apps.${system}.kconf;
+      });
+    };
+}
