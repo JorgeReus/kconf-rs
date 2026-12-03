@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  checks:
+    name: Rust and Nix checks
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@v23
+
+      - name: Lint workflows
+        run: |
+          nix develop . -c actionlint .github/workflows/ci.yml .github/workflows/release-please.yml
+          nix develop . -c actionlint -ignore SC2086 -ignore SC2129 .github/workflows/release.yml
+
+      - name: Check formatting
+        run: nix develop . -c cargo fmt --check
+
+      - name: Run Clippy
+        run: nix develop . -c cargo clippy -- -D warnings
+
+      - name: Run tests
+        run: nix develop . -c cargo nextest run
+
+      - name: Enforce unit test coverage
+        run: nix develop . -c cargo llvm-cov nextest --bin kconf --fail-under-lines 80
+
+      - name: Build Nix package
+        run: nix build .#kconf
+
+  commitlint:
+    name: Conventional Commits
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request' && github.actor != 'dependabot[bot]'
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Lint PR commits
+        uses: wagoid/commitlint-github-action@v6
+        with:
+          failOnWarnings: false
+          failOnErrors: true

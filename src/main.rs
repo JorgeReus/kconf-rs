@@ -91,9 +91,11 @@ fn run(cli: Cli) -> Result<()> {
     run_with(cli, select, list_namespaces)
 }
 
+type Picker = fn(Vec<String>, Option<String>, &str, &str) -> Result<Option<String>>;
+
 fn run_with(
     cli: Cli,
-    picker: fn(Vec<String>, Option<String>, &str, &str) -> Result<Option<String>>,
+    picker: Picker,
     namespace_lister: fn(&Path) -> Result<Vec<String>>,
 ) -> Result<()> {
     if matches!(cli.command, Command::Version) {

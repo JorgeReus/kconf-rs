@@ -12,6 +12,25 @@ nix profile install .#kconf
 ```
 
 `flake.lock` pins nixpkgs, including the Rust toolchain used to build the CLI.
+After a release, install that exact version with:
+
+```sh
+nix profile install github:JorgeReus/kconf-rs/vX.Y.Z#kconf
+```
+
+The release tag includes its own `flake.lock`, so this uses the nixpkgs pin
+committed for that version. Release binaries and shell/PowerShell installers
+are published on the corresponding GitHub Release.
+
+## Releases
+
+Conventional Commits on `main` drive a Release Please pull request. Merging it
+creates a tagged draft release; cargo-dist uploads the artifacts and publishes
+it when they are ready. Configure a
+repository Actions secret named `RELEASE_PLEASE_TOKEN` with permission to write
+contents, issues, and pull requests. Also enable **Settings → Actions → General
+→ Workflow permissions → Allow GitHub Actions to create and approve pull
+requests**.
 
 ## Development
 

@@ -85,10 +85,10 @@ impl Kubeconfig {
             set_list(&mut self.data, field, target);
         }
         for key in ["apiVersion", "kind"] {
-            if get(&self.data, key).is_none() {
-                if let Some(value) = get(&other.data, key) {
-                    put(&mut self.data, key, value.clone());
-                }
+            if get(&self.data, key).is_none()
+                && let Some(value) = get(&other.data, key)
+            {
+                put(&mut self.data, key, value.clone());
             }
         }
         Ok(())
