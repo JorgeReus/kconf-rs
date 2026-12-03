@@ -5,6 +5,7 @@
 
   outputs = { self, nixpkgs }:
     let
+      cargoManifest = builtins.fromTOML (builtins.readFile ./Cargo.toml);
       systems = [ "x86_64-linux" "aarch64-linux" "x86_64-darwin" "aarch64-darwin" ];
       eachSystem = nixpkgs.lib.genAttrs systems;
     in {
@@ -13,7 +14,7 @@
         in {
           kconf = pkgs.rustPlatform.buildRustPackage {
             pname = "kconf";
-            version = "0.1.0";
+            version = cargoManifest.package.version;
             src = self;
             cargoLock.lockFile = ./Cargo.lock;
           };
@@ -24,7 +25,7 @@
         let pkgs = import nixpkgs { inherit system; };
         in {
           default = pkgs.mkShell {
-            packages = with pkgs; [ cargo rustc rustfmt clippy cargo-nextest cargo-llvm-cov llvmPackages_23.llvm kubectl ];
+            packages = with pkgs; [ cargo rustc rustfmt clippy cargo-nextest cargo-llvm-cov llvmPackages_23.llvm kubectl actionlint cargo-dist ];
             LLVM_COV = "${pkgs.llvmPackages_23.llvm}/bin/llvm-cov";
             LLVM_PROFDATA = "${pkgs.llvmPackages_23.llvm}/bin/llvm-profdata";
           };

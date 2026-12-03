@@ -3,6 +3,7 @@ name = "kconf"
 version = "0.1.0"
 edition = "2024"
 description = "Manage multiple Kubernetes kubeconfig contexts"
+repository = "https://github.com/JorgeReus/kconf-rs"
 license = "MIT"
 
 [dependencies]
@@ -17,3 +18,8 @@ tempfile = "3"
 [[test]]
 name = "e2e"
 path = "tests/e2e/cli.rs"
+
+# The profile that 'dist' will build with
+[profile.dist]
+inherits = "release"
+lto = "thin"
