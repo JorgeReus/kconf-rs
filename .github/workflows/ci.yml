@@ -21,23 +21,23 @@ jobs:
 
       - name: Lint workflows
         run: |
-          nix develop . -c actionlint .github/workflows/ci.yml .github/workflows/release-please.yml
-          nix develop . -c actionlint -ignore SC2086 -ignore SC2129 .github/workflows/release.yml
+          nix develop "path:$PWD" -c actionlint .github/workflows/ci.yml .github/workflows/release-please.yml
+          nix develop "path:$PWD" -c actionlint -ignore SC2086 -ignore SC2129 .github/workflows/release.yml
 
       - name: Check formatting
-        run: nix develop . -c cargo fmt --check
+        run: nix develop "path:$PWD" -c cargo fmt --check
 
       - name: Run Clippy
-        run: nix develop . -c cargo clippy -- -D warnings
+        run: nix develop "path:$PWD" -c cargo clippy -- -D warnings
 
       - name: Run tests
-        run: nix develop . -c cargo nextest run
+        run: nix develop "path:$PWD" -c cargo nextest run
 
       - name: Enforce unit test coverage
-        run: nix develop . -c cargo llvm-cov nextest --bin kconf --fail-under-lines 80
+        run: nix develop "path:$PWD" -c cargo llvm-cov nextest --bin kconf --fail-under-lines 80
 
       - name: Build Nix package
-        run: nix build .#kconf
+        run: nix build "path:$PWD#kconf"
 
   commitlint:
     name: Conventional Commits

@@ -8,7 +8,7 @@ Run directly with `nix run github:<owner>/kconf-rs -- --help`, or install the
 package from a checkout:
 
 ```sh
-nix profile install .#kconf
+nix profile install "path:$PWD#kconf"
 ```
 
 `flake.lock` pins nixpkgs, including the Rust toolchain used to build the CLI.
@@ -36,7 +36,7 @@ requests**.
 
 With direnv installed, run `direnv allow` once in the repository. Entering the
 directory then loads the pinned Nix development shell automatically. Without
-direnv, run `nix develop` manually. Run unit and integration tests with
+direnv, run `nix develop "path:$PWD"` manually. Run unit and integration tests with
 `cargo nextest run`.
 
 Measure unit-test coverage only and generate an HTML report with
