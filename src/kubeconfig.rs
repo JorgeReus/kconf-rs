@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde_yaml::{Mapping, Value};
 use std::{fs, io::Write, path::Path};
 
@@ -68,7 +68,7 @@ impl Kubeconfig {
             .collect()
     }
 
-    pub fn add(&mut self, other: &Self, context_name: Option<&str>) -> Result<()> {
+    pub fn add(&mut self, other: &Self, context_name: Option<&str>, force: bool) -> Result<()> {
         for field in ["clusters", "users", "contexts"] {
             let mut target = entries(&self.data, field);
             for (old_name, item) in entries(&other.data, field) {
@@ -77,10 +77,14 @@ impl Kubeconfig {
                 } else {
                     old_name
                 };
-                if target.iter().any(|(existing, _)| existing == &name) {
-                    bail!("{field} '{name}' already exists");
+                if let Some((_, existing)) =
+                    target.iter_mut().find(|(existing, _)| existing == &name)
+                {
+                    ensure!(force, "{field} '{name}' already exists");
+                    *existing = item;
+                } else {
+                    target.push((name, item));
                 }
-                target.push((name, item));
             }
             set_list(&mut self.data, field, target);
         }
@@ -351,12 +355,112 @@ contexts:
             .unwrap(),
         };
 
-        config.add(&incoming, Some("development")).unwrap();
+        config.add(&incoming, Some("development"), false).unwrap();
 
         assert!(config.context_names().contains(&"development".to_owned()));
         let view = config.view_context("development").unwrap();
         assert_eq!(entries(&view, "clusters")[0].0, "cluster-2");
         assert_eq!(entries(&view, "users")[0].0, "user-2");
+    }
+
+    #[test]
+    fn add_replaces_duplicate_entries_when_force_is_enabled() {
+        let mut config = config();
+        let incoming = Kubeconfig {
+            path: "incoming".into(),
+            data: serde_yaml::from_str(
+                r#"
+apiVersion: v1
+kind: Config
+clusters:
+- name: cluster
+  cluster:
+    server: https://127.0.0.2
+- name: cluster-2
+  cluster:
+    server: https://127.0.0.3
+users:
+- name: user
+  user:
+    token: replacement-token
+- name: user-2
+  user:
+    token: added-token
+contexts:
+- name: dev
+  context:
+    cluster: cluster
+    user: user
+    namespace: imported
+- name: staging
+  context:
+    cluster: cluster-2
+    user: user-2
+"#,
+            )
+            .unwrap(),
+        };
+
+        config.add(&incoming, None, true).unwrap();
+
+        let cluster = entries(&config.data, "clusters")
+            .into_iter()
+            .find(|(name, _)| name == "cluster")
+            .unwrap()
+            .1;
+        assert_eq!(
+            get(get(&cluster, "cluster").unwrap(), "server").and_then(Value::as_str),
+            Some("https://127.0.0.2")
+        );
+        let user = entries(&config.data, "users")
+            .into_iter()
+            .find(|(name, _)| name == "user")
+            .unwrap()
+            .1;
+        assert_eq!(
+            get(get(&user, "user").unwrap(), "token").and_then(Value::as_str),
+            Some("replacement-token")
+        );
+        assert!(config.context_names().contains(&"staging".to_owned()));
+        assert_eq!(config.current_context(), Some("dev"));
+        assert_eq!(
+            get(
+                get(
+                    &entries(&config.data, "contexts")
+                        .into_iter()
+                        .find(|(name, _)| name == "dev")
+                        .unwrap()
+                        .1,
+                    "context"
+                )
+                .unwrap(),
+                "namespace"
+            )
+            .and_then(Value::as_str),
+            Some("imported")
+        );
+    }
+
+    #[test]
+    fn add_rejects_duplicate_entries_without_force() {
+        let mut config = config();
+        let incoming = Kubeconfig {
+            path: "incoming".into(),
+            data: serde_yaml::from_str(
+                r#"
+clusters:
+- name: cluster
+  cluster:
+    server: https://127.0.0.2
+"#,
+            )
+            .unwrap(),
+        };
+
+        let error = config.add(&incoming, None, false).unwrap_err();
+
+        assert!(error.to_string().contains("already exists"));
+        assert_eq!(config.current_context(), Some("dev"));
     }
 
     #[test]

@@ -162,6 +162,161 @@ contexts:
 }
 
 #[test]
+fn add_force_replaces_duplicate_imported_entries_and_keeps_current_context() {
+    let dir = TempDir::new().unwrap();
+    let config = config_file(&dir);
+    let incoming = dir.path().join("incoming");
+    fs::write(
+        &incoming,
+        r#"
+apiVersion: v1
+kind: Config
+clusters:
+- name: cluster
+  cluster:
+    server: https://127.0.0.2
+- name: cluster-2
+  cluster:
+    server: https://127.0.0.3
+users:
+- name: user
+  user:
+    token: replacement-token
+- name: user-2
+  user:
+    token: added-token
+contexts:
+- name: source
+  context:
+    cluster: cluster
+    user: user
+    namespace: imported
+"#,
+    )
+    .unwrap();
+
+    let output = kconf(
+        &config,
+        &[
+            "add",
+            incoming.to_str().unwrap(),
+            "--context-name",
+            "dev",
+            "-f",
+        ],
+    );
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let saved: Value = serde_yaml::from_slice(&fs::read(config).unwrap()).unwrap();
+    let mapping = saved.as_mapping().unwrap();
+    assert_eq!(
+        mapping
+            .get(Value::String("current-context".into()))
+            .and_then(Value::as_str),
+        Some("dev")
+    );
+    let clusters = mapping
+        .get(Value::String("clusters".into()))
+        .and_then(Value::as_sequence)
+        .unwrap();
+    let cluster = clusters
+        .iter()
+        .find(|item| {
+            item.as_mapping()
+                .unwrap()
+                .get(Value::String("name".into()))
+                .and_then(Value::as_str)
+                == Some("cluster")
+        })
+        .unwrap()
+        .as_mapping()
+        .unwrap()
+        .get(Value::String("cluster".into()))
+        .unwrap()
+        .as_mapping()
+        .unwrap();
+    assert_eq!(
+        cluster
+            .get(Value::String("server".into()))
+            .and_then(Value::as_str),
+        Some("https://127.0.0.2")
+    );
+    assert!(clusters.iter().any(|item| {
+        item.as_mapping()
+            .unwrap()
+            .get(Value::String("name".into()))
+            .and_then(Value::as_str)
+            == Some("cluster-2")
+    }));
+    let users = mapping
+        .get(Value::String("users".into()))
+        .and_then(Value::as_sequence)
+        .unwrap();
+    assert!(users.iter().any(|item| {
+        item.as_mapping()
+            .unwrap()
+            .get(Value::String("name".into()))
+            .and_then(Value::as_str)
+            == Some("user-2")
+    }));
+    let dev = mapping
+        .get(Value::String("contexts".into()))
+        .and_then(Value::as_sequence)
+        .unwrap()
+        .iter()
+        .find(|item| {
+            item.as_mapping()
+                .unwrap()
+                .get(Value::String("name".into()))
+                .and_then(Value::as_str)
+                == Some("dev")
+        })
+        .unwrap()
+        .as_mapping()
+        .unwrap()
+        .get(Value::String("context".into()))
+        .unwrap()
+        .as_mapping()
+        .unwrap();
+    assert_eq!(
+        dev.get(Value::String("namespace".into()))
+            .and_then(Value::as_str),
+        Some("imported")
+    );
+}
+
+#[test]
+fn add_without_force_rejects_duplicate_names_without_saving() {
+    let dir = TempDir::new().unwrap();
+    let config = config_file(&dir);
+    let original = fs::read(&config).unwrap();
+    let incoming = dir.path().join("incoming");
+    fs::write(
+        &incoming,
+        r#"
+apiVersion: v1
+kind: Config
+contexts:
+- name: dev
+  context:
+    cluster: cluster
+    user: user
+"#,
+    )
+    .unwrap();
+
+    let output = kconf(&config, &["add", incoming.to_str().unwrap()]);
+
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("already exists"));
+    assert_eq!(fs::read(config).unwrap(), original);
+}
+
+#[test]
 fn rm_alias_removes_the_context_and_unsets_current_context() {
     let dir = TempDir::new().unwrap();
     let config = config_file(&dir);
