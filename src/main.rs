@@ -36,6 +36,8 @@ enum Command {
         file: PathBuf,
         #[arg(long)]
         context_name: Option<String>,
+        #[arg(short, long, help = "Replace entries with matching names")]
+        force: bool,
     },
     #[command(name = "remove", visible_aliases = ["rm", "delete"])]
     Remove {
@@ -107,10 +109,14 @@ fn run_with(
     })?;
     let mut config = Kubeconfig::load(&path)?;
     match cli.command {
-        Command::Add { file, context_name } => {
+        Command::Add {
+            file,
+            context_name,
+            force,
+        } => {
             let incoming = Kubeconfig::load(&file)?;
             config
-                .add(&incoming, context_name.as_deref())
+                .add(&incoming, context_name.as_deref(), force)
                 .with_context(|| format!("adding kubeconfig from {}", file.display()))?;
             config.save()?;
         }
@@ -431,6 +437,7 @@ contexts:
             Command::Add {
                 file: incoming,
                 context_name: Some("staging".into()),
+                force: false,
             },
         ))?;
         run(cli(

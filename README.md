@@ -46,7 +46,7 @@ Measure unit-test coverage only and generate an HTML report with
 ## Commands
 
 ```sh
-kconf add ./cluster.yaml [--context-name dev]  # alias: a
+kconf add ./cluster.yaml [--context-name dev] [--force]  # alias: a; -f also works
 kconf list                                    # alias: ls
 kconf use dev [-n namespace]                  # aliases: switch, s
 kconf namespace NAME                          # alias: ns
@@ -69,3 +69,7 @@ selection to that context. Pass `--offline` with a namespace name (for example,
 `kconf kns teleport-dev --offline`) to update the kubeconfig without contacting
 the API server. `kx` and online `kns` open an interactive selector; pass an
 optional query to narrow the initial list, and press Escape to cancel.
+
+`kconf add` rejects duplicate cluster, user, and context names by default. Use
+`--force` (or `-f`) to replace same-named entries from the imported kubeconfig;
+this can update cluster endpoints and user credentials.
